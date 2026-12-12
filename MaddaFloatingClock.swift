@@ -34,6 +34,7 @@ struct SettingsKeys {
     static let settingsWindowY = "settingsWindowY"
     static let hasSettingsWindowPosition = "hasSettingsWindowPosition"
     static let perMonitorPositions = "perMonitorPositions"
+    static let showMenuBarIcon = "showMenuBarIcon"
 }
 
 // MARK: - Settings Manager
@@ -65,7 +66,8 @@ class SettingsManager {
             SettingsKeys.pomodoroWorkDuration: 25,
             SettingsKeys.pomodoroBreakDuration: 5,
             SettingsKeys.pomodoroLongBreakDuration: 15,
-            SettingsKeys.pomodoroSessionsBeforeLongBreak: 4
+            SettingsKeys.pomodoroSessionsBeforeLongBreak: 4,
+            SettingsKeys.showMenuBarIcon: true
         ])
     }
 
@@ -295,6 +297,11 @@ class SettingsManager {
     }
 
     // Click to show timer
+    var showMenuBarIcon: Bool {
+        get { defaults.bool(forKey: SettingsKeys.showMenuBarIcon) }
+        set { defaults.set(newValue, forKey: SettingsKeys.showMenuBarIcon) }
+    }
+
     var clickToShowTimerEnabled: Bool {
         get {
             if defaults.object(forKey: SettingsKeys.clickToShowTimerEnabled) == nil {
@@ -579,6 +586,7 @@ class SettingsWindowController: NSWindowController, NSWindowDelegate {
     var onSettingsChanged: (() -> Void)?
     var onChimeIntervalChanged: (() -> Void)?
     var onResetPosition: (() -> Void)?
+    var onMenuBarIconChanged: (() -> Void)?
 
     convenience init() {
         let window = NSWindow(
@@ -1048,6 +1056,15 @@ class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
         mainStack.addArrangedSubview(makeSectionHeader("OTHER"))
 
+        let menuBarIconCheckbox = NSButton(checkboxWithTitle: "Show menu bar icon", target: self, action: #selector(showMenuBarIconChanged(_:)))
+        menuBarIconCheckbox.state = settings.showMenuBarIcon ? .on : .off
+        mainStack.addArrangedSubview(menuBarIconCheckbox)
+
+        let menuBarIconHint = NSTextField(wrappingLabelWithString: "When hidden, right-click the clock to open Settings.")
+        menuBarIconHint.font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+        menuBarIconHint.textColor = .secondaryLabelColor
+        mainStack.addArrangedSubview(menuBarIconHint)
+
         let githubButton = NSButton(title: "Visit Github", target: self, action: #selector(visitGithub))
         githubButton.bezelStyle = .rounded
         githubButton.widthAnchor.constraint(equalToConstant: 111).isActive = true
@@ -1116,6 +1133,11 @@ class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     @objc func quitApp() {
         NSApp.terminate(nil)
+    }
+
+    @objc func showMenuBarIconChanged(_ sender: NSButton) {
+        SettingsManager.shared.showMenuBarIcon = sender.state == .on
+        onMenuBarIconChanged?()
     }
 
     @objc func colorChanged() {
@@ -1433,6 +1455,8 @@ class Clock: NSObject, NSApplicationDelegate {
     var totalTodayLabel: NSTextField!
     var draggableView: DraggableView!
     var updateTimer: Timer?
+    var clockTick: (() -> Void)?
+    var menuBarIconDay: DateComponents?
     var chimeTimer: Timer?
 
     // Timer state
@@ -1511,24 +1535,45 @@ class Clock: NSObject, NSApplicationDelegate {
 
     func initMenuBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-
-        if let button = statusItem.button {
-            updateMenuBarIcon(button: button)
-            scheduleMidnightUpdate(button: button)
-        }
-
+        refreshMenuBarIconIfDayChanged()
         setupMenu()
+        applyMenuBarIconVisibility()
+
+        // A one-shot midnight Timer is not enough: timers do not count time while the Mac
+        // sleeps, so after waking past midnight the icon kept showing yesterday (issue #3).
+        // Redraw on every event that can change the date, and also check on each clock tick.
+        let refresh: (Notification) -> Void = { [weak self] _ in
+            self?.refreshMenuBarIconIfDayChanged(force: true)
+            self?.scheduleClockTick() // re-align the seconds after sleep or a clock change
+        }
+        for name in [Notification.Name.NSCalendarDayChanged,
+                     Notification.Name.NSSystemClockDidChange,
+                     Notification.Name.NSSystemTimeZoneDidChange] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main, using: refresh)
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main, using: refresh)
     }
 
-    func scheduleMidnightUpdate(button: NSStatusBarButton) {
-        let calendar = Calendar.current
-        if let midnight = calendar.nextDate(after: Date(), matching: DateComponents(hour: 0, minute: 0, second: 0), matchingPolicy: .nextTime) {
-            let timeUntilMidnight = midnight.timeIntervalSinceNow
-            Timer.scheduledTimer(withTimeInterval: timeUntilMidnight, repeats: false) { [weak self] _ in
-                self?.updateMenuBarIcon(button: button)
-                self?.scheduleMidnightUpdate(button: button)
-            }
+    func applyMenuBarIconVisibility() {
+        statusItem?.isVisible = SettingsManager.shared.showMenuBarIcon
+    }
+
+    /// Redraws the calendar icon when the local day differs from the one it shows.
+    func refreshMenuBarIconIfDayChanged(force: Bool = false) {
+        guard let button = statusItem?.button else { return }
+        let dayKey = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+        if force || dayKey != menuBarIconDay {
+            menuBarIconDay = dayKey
+            updateMenuBarIcon(button: button)
         }
+    }
+
+    // When the menu bar icon is hidden, opening the app again (Finder, Spotlight,
+    // `open`) brings up Settings so it can always be reached.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openSettings()
+        return true
     }
 
     func setupMenu() {
@@ -1564,6 +1609,9 @@ class Clock: NSObject, NSApplicationDelegate {
             }
             settingsWindowController?.onResetPosition = { [weak self] in
                 self?.resetPosition()
+            }
+            settingsWindowController?.onMenuBarIconChanged = { [weak self] in
+                self?.applyMenuBarIconVisibility()
             }
         }
         settingsWindowController?.showWindow(nil)
@@ -1838,7 +1886,7 @@ class Clock: NSObject, NSApplicationDelegate {
 
     func updateLabelContent() {
         // The timer handles this, but we trigger an immediate update
-        updateTimer?.fire()
+        clockTick?()
     }
 
     func updateWindowSize() {
@@ -2083,16 +2131,33 @@ class Clock: NSObject, NSApplicationDelegate {
         totalTodayLabel.stringValue = "00:00"
         totalTodayLabel.isHidden = true
 
-        updateTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+        clockTick = { [weak self] in
             let currentSettings = SettingsManager.shared
             timeFormatter.dateFormat = currentSettings.timeFormat
             dateFormatter.dateFormat = currentSettings.dateFormat
 
-            self?.timeLabel.stringValue = timeFormatter.string(from: Date())
-            self?.dateLabel.stringValue = dateFormatter.string(from: Date())
+            let now = Date()
+            self?.timeLabel.stringValue = timeFormatter.string(from: now)
+            self?.dateLabel.stringValue = dateFormatter.string(from: now)
+            self?.refreshMenuBarIconIfDayChanged()
         }
-        updateTimer?.tolerance = interval / 10
-        updateTimer?.fire()
+        scheduleClockTick()
+    }
+
+    /// Updates the labels now, then again just after the next whole wall-clock second.
+    /// A plain repeating 1s Timer starts at an arbitrary fraction of a second and drifts
+    /// (tolerance, sleep), so the clock could lag the system clock by up to a second (issue #2).
+    func scheduleClockTick() {
+        updateTimer?.invalidate()
+        clockTick?()
+        let now = Date().timeIntervalSinceReferenceDate
+        let fireAt = Date(timeIntervalSinceReferenceDate: floor(now) + 1 + 0.005)
+        let timer = Timer(fire: fireAt, interval: 0, repeats: false) { [weak self] _ in
+            self?.scheduleClockTick()
+        }
+        timer.tolerance = 0.005
+        RunLoop.main.add(timer, forMode: .common)
+        updateTimer = timer
     }
 
     func initWindow(size: CGSize) -> NSWindow {
