@@ -1562,7 +1562,7 @@ class Clock: NSObject, NSApplicationDelegate {
     /// Redraws the calendar icon when the local day differs from the one it shows.
     func refreshMenuBarIconIfDayChanged(force: Bool = false) {
         guard let button = statusItem?.button else { return }
-        let dayKey = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+        let dayKey = Calendar.autoupdatingCurrent.dateComponents([.year, .month, .day], from: Date())
         if force || dayKey != menuBarIconDay {
             menuBarIconDay = dayKey
             updateMenuBarIcon(button: button)
@@ -2022,13 +2022,15 @@ class Clock: NSObject, NSApplicationDelegate {
     }
 
     func updateMenuBarIcon(button: NSStatusBarButton) {
+        let now = Date()
         let formatter = DateFormatter()
+        formatter.timeZone = .autoupdatingCurrent
 
         formatter.dateFormat = "EEE"
-        let dayOfWeek = formatter.string(from: Date()).uppercased().prefix(3)
+        let dayOfWeek = formatter.string(from: now).uppercased().prefix(3)
 
         formatter.dateFormat = "d"
-        let dayNumber = formatter.string(from: Date())
+        let dayNumber = formatter.string(from: now)
 
         let iconSize = NSSize(width: 24, height: 22)
         let image = NSImage(size: iconSize, flipped: false) { rect in
@@ -2063,7 +2065,9 @@ class Clock: NSObject, NSApplicationDelegate {
         let settings = SettingsManager.shared
 
         let timeFormatter = DateFormatter()
+        timeFormatter.timeZone = .autoupdatingCurrent
         let dateFormatter = DateFormatter()
+        dateFormatter.timeZone = .autoupdatingCurrent
 
         let color = settings.textColor.withAlphaComponent(settings.opacity)
 
