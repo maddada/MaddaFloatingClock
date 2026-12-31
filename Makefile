@@ -18,7 +18,7 @@ app:
 	@echo "Building $(APP_NAME)..."
 	@mkdir -p "$(BUNDLE_MACOS)"
 	@mkdir -p "$(BUNDLE_RESOURCES)"
-	swiftc $(NAME).swift -o "$(BUNDLE_MACOS)/$(NAME)"
+	swiftc -target arm64-apple-macos26.0 $(NAME).swift -o "$(BUNDLE_MACOS)/$(NAME)"
 	@cp Info.plist "$(BUNDLE_CONTENTS)/Info.plist"
 	@echo "Built $(APP_NAME) successfully"
 
